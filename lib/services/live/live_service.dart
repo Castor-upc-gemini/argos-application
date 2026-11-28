@@ -48,6 +48,25 @@ class LiveService extends ChangeNotifier {
   String transcripcionArgos = ''; // lo que la IA está diciendo: va en el panel de instrucción
   final List<String> log = [];
 
+  /// Primer resultado de la última consulta a consultar_norma que vino del backend (RAG)
+  /// con encontrado=true. Es null si no hubo resultado o si se usaron las tools de prueba.
+  Map<String, Object?>? ultimaNorma;
+
+  /// Pasos que el modelo registró con registrar_paso durante la sesión.
+  final List<Map<String, Object?>> pasos = [];
+
+  /// Respuesta de POST /v1/sesiones/{id}/cerrar de la última sesión (null si no hubo backend).
+  Map<String, dynamic>? ultimoCierre;
+
+  /// Con el micrófono apagado se envía silencio: los modelos de audio nativo necesitan
+  /// audio de entrada continuo.
+  bool microfonoActivo = true;
+
+  void setMicrofono(bool activo) {
+    microfonoActivo = activo;
+    notifyListeners();
+  }
+
   CameraController? get camara => _video.controller;
   Stream<Uint8List> get frames => _video.frames; // el vigía escucha los mismos cuadros
   Stream<AlertaPeligro> get alertas => _alertas.stream;
@@ -69,6 +88,9 @@ class LiveService extends ChangeNotifier {
     error = null;
     transcripcionUsuario = '';
     transcripcionArgos = '';
+    ultimaNorma = null;
+    ultimoCierre = null;
+    pasos.clear();
     notifyListeners();
     try {
       if (!await _audioIn.pedirPermiso()) throw Exception('Sin permiso de micrófono');
@@ -99,7 +121,8 @@ class LiveService extends ChangeNotifier {
 
       final mic = await _audioIn.iniciar();
       _micSub = mic.listen((chunk) {
-        _enviar(() => _sesion?.sendAudioRealtime(InlineDataPart(AudioInput.mimeType, chunk)));
+        final audio = microfonoActivo ? chunk : Uint8List(chunk.length);
+        _enviar(() => _sesion?.sendAudioRealtime(InlineDataPart(AudioInput.mimeType, audio)));
       });
 
       _video.iniciar();
@@ -138,7 +161,7 @@ class LiveService extends ChangeNotifier {
     sesionId = null; // así el vigía deja de enviar y no se cierra dos veces
     if (_api != null && id != null && !id.startsWith('local-')) {
       try {
-        await _api.cerrarSesion(id);
+        ultimoCierre = await _api.cerrarSesion(id);
       } catch (e) {
         _registrar('cerrarSesion falló: $e');
       }
@@ -260,17 +283,50 @@ class LiveService extends ChangeNotifier {
         dispararAlerta((args['motivo'] as String?) ?? 'Peligro detectado', origen: 'modelo');
         return {'ok': true};
       case 'consultar_norma':
-        if (api != null) return api.tool('consultar_norma', args);
+        if (api != null && !id.startsWith('local-')) {
+          try {
+            final r = await api.tool('consultar_norma', args);
+            ultimaNorma = _primerResultado(r);
+            notifyListeners();
+            return r;
+          } catch (e) {
+            _registrar('consultar_norma: backend no respondió, uso prueba local: $e');
+          }
+        }
+        ultimaNorma = null;
+        notifyListeners();
         return _StubTools.norma;
       case 'consultar_riesgo_estadistico':
-        if (api != null) return api.tool('riesgo_estadistico', args);
+        if (api != null && !id.startsWith('local-')) {
+          try {
+            return await api.tool('riesgo_estadistico', args);
+          } catch (e) {
+            _registrar('riesgo_estadistico: backend no respondió, uso prueba local: $e');
+          }
+        }
         return _StubTools.riesgo;
       case 'registrar_paso':
-        if (api != null) return api.tool('registrar_paso', {...args, 'sesion_id': id});
+        pasos.add({...args, 'ts': DateTime.now().toIso8601String()});
+        notifyListeners();
+        if (api != null && !id.startsWith('local-')) {
+          try {
+            return await api.tool('registrar_paso', {...args, 'sesion_id': id});
+          } catch (e) {
+            _registrar('registrar_paso: backend no respondió, queda solo local: $e');
+          }
+        }
         return {'ok': true, 'paso_id': 'local'};
       default:
         return {'error': 'Tool no declarada: $nombre'};
     }
+  }
+
+  static Map<String, Object?>? _primerResultado(Map<String, dynamic> r) {
+    if (r['encontrado'] != true) return null;
+    final resultados = r['resultados'];
+    if (resultados is! List || resultados.isEmpty) return null;
+    final primero = resultados.first;
+    return primero is Map ? Map<String, Object?>.from(primero) : null;
   }
 
   void _enviar(Future<void>? Function() envio) {
