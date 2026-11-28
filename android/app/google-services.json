@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "6425379502",
+    "project_id": "argos-castor",
+    "storage_bucket": "argos-castor.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:6425379502:android:9abe53f6d63f8e7771a33f",
+        "android_client_info": {
+          "package_name": "com.castor.argos_application"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyBgRhZtBI5xghT6QJBbeB_ssIXnpn1acQk"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
